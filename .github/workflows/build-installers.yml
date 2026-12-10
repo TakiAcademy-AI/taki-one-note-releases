@@ -1,0 +1,240 @@
+name: Dựng bản cài
+# Dựng bản cài TAKI ONE NOTE (Electron) từ mã nguồn private rồi đính vào bản phát hành của repo này.
+# Repo này public nên GitHub Actions miễn phí. Mã nguồn lấy bằng secret SOURCE_TOKEN (token chỉ cần quyền đọc repo nguồn),
+# chỉ nằm trong máy build, không đưa lên repo hay bản phát hành.
+# Chạy tay: Actions → "Dựng bản cài" → Run workflow. Mỗi bản đều được cài thử, mở thử rồi mới đính kèm.
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Tag, nhánh hoặc mã commit đầy đủ của mã nguồn (vd main)"
+        required: true
+        default: main
+      release_tag:
+        description: "Bản phát hành ở repo này để đính bản cài vào (chưa có thì tạo mới)"
+        required: true
+        default: v0.1.1
+      targets:
+        description: "Nền tảng cần dựng, cách nhau dấu cách: windows linux macos-intel macos-arm64"
+        required: true
+        default: "windows linux macos-intel macos-arm64"
+      publish:
+        description: "Đính vào bản phát hành sau khi chạy thử đạt"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-installers
+  cancel-in-progress: false
+
+env:
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"   # chưa có chứng chỉ ký số: không để electron-builder đi tìm
+  npm_config_update_notifier: "false"
+  npm_config_audit: "false"
+  npm_config_fund: "false"
+
+jobs:
+  windows:
+    if: contains(inputs.targets, 'windows')
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lấy mã nguồn
+        uses: actions/checkout@v4
+        with:
+          repository: nguyentatkiem/taki-one-note
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Dựng giao diện web và cài Electron
+        env: { RELEASE_TAG: "${{ inputs.release_tag }}" }
+        run: bash packaging/build-web.sh
+      - name: Đóng gói bộ cài NSIS
+        working-directory: src/desktop
+        run: |
+          npx electron-builder --win nsis --x64 --publish never
+          mkdir -p ../../out
+          set -- release/*Setup*.exe
+          [ "$#" = 1 ] && [ -f "$1" ] || { echo "Cần đúng một bộ cài trong release/"; ls release; exit 1; }
+          mv "$1" "../../out/TAKI-ONE-NOTE-Setup-$VER-x64.exe"
+          ls -la ../../out
+      - name: Cài thử ở chế độ im lặng
+        shell: pwsh
+        run: |
+          $setup = Resolve-Path "out\TAKI-ONE-NOTE-Setup-$env:VER-x64.exe"
+          $p = Start-Process -Wait -PassThru -FilePath $setup -ArgumentList "/S","/currentuser"
+          if ($p.ExitCode -ne 0) { throw "Bộ cài trả mã $($p.ExitCode)" }
+          $bin = Get-ChildItem -Path "$env:LOCALAPPDATA\Programs","$env:ProgramFiles" -Filter "TAKI ONE NOTE.exe" -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $bin) { throw "Cài xong nhưng không thấy TAKI ONE NOTE.exe" }
+          if (-not (Test-Path (Join-Path (Split-Path $bin) "Uninstall TAKI ONE NOTE.exe"))) { throw "Thiếu trình gỡ cài" }
+          Write-Host "Đã cài: $bin"
+          "BIN=$bin" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Chạy thử bản đã cài
+        working-directory: src/desktop
+        run: node ../../packaging/smoke-test.cjs "$BIN" "$VER"
+      - name: Gỡ cài ở chế độ im lặng
+        shell: pwsh
+        run: |
+          Start-Process -Wait -FilePath (Join-Path (Split-Path $env:BIN) "Uninstall TAKI ONE NOTE.exe") -ArgumentList "/S"
+          # Trình gỡ chép chính nó ra thư mục tạm rồi chạy tiếp ở nền: chờ tệp chạy biến mất
+          for ($i = 0; $i -lt 90 -and (Test-Path $env:BIN); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path $env:BIN) { throw "Gỡ cài xong vẫn còn tệp chạy" }
+          Write-Host "Đã gỡ cài"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          retention-days: 3
+          path: out/*.exe
+
+  linux:
+    if: contains(inputs.targets, 'linux')
+    runs-on: ubuntu-22.04   # glibc 2.35: chạy được trên Ubuntu 22.04+ và các bản tương đương
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lấy mã nguồn
+        uses: actions/checkout@v4
+        with:
+          repository: nguyentatkiem/taki-one-note
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Màn hình ảo để chạy thử
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb >/dev/null
+      - name: Dựng giao diện web và cài Electron
+        env: { RELEASE_TAG: "${{ inputs.release_tag }}" }
+        run: bash packaging/build-web.sh
+      - name: Đóng gói .deb và AppImage
+        working-directory: src/desktop
+        run: |
+          # Trang chủ trong gói .deb trỏ về repo bản cài này thay vì repo nguồn private
+          npx electron-builder --linux deb AppImage --x64 --publish never \
+            -c.extraMetadata.homepage=https://github.com/TakiAcademy-AI/taki-one-note-releases
+          mkdir -p ../../out
+          set -- release/*.deb
+          [ "$#" = 1 ] && [ -f "$1" ] || { echo "Cần đúng một tệp .deb trong release/"; ls release; exit 1; }
+          mv "$1" "../../out/taki-one-note-desktop_${VER}_amd64.deb"
+          set -- release/*.AppImage
+          [ "$#" = 1 ] && [ -f "$1" ] || { echo "Cần đúng một tệp .AppImage trong release/"; ls release; exit 1; }
+          mv "$1" "../../out/TAKI-ONE-NOTE-${VER}-x86_64.AppImage"
+          ls -la ../../out
+          dpkg-deb -f "../../out/taki-one-note-desktop_${VER}_amd64.deb" Package Version Homepage Depends
+      - name: Cài thử .deb, chạy thử, gỡ
+        run: |
+          DEB="./out/taki-one-note-desktop_${VER}_amd64.deb"
+          PKG=$(dpkg-deb -f "$DEB" Package)
+          sudo apt-get install -y -qq "$DEB" >/dev/null
+          BIN="/opt/TAKI ONE NOTE/taki-one-note-desktop"
+          test -x "$BIN" || { echo "Cài xong nhưng không thấy $BIN"; dpkg -L "$PKG" | grep -v '/locales/' | head -30; exit 1; }
+          ls /usr/share/applications | grep -i taki
+          (cd src/desktop && xvfb-run -a -s "-screen 0 1600x1000x24" node ../../packaging/smoke-test.cjs "$BIN" "$VER")
+          sudo apt-get remove -y -qq "$PKG" >/dev/null
+          test ! -e "$BIN"
+          echo "✓ gỡ cài: xoá ứng dụng"
+      - name: Chạy thử AppImage
+        run: |
+          IMG="$PWD/out/TAKI-ONE-NOTE-${VER}-x86_64.AppImage"
+          chmod +x "$IMG"
+          X=$(mktemp -d)
+          (cd "$X" && "$IMG" --appimage-extract >/dev/null)
+          test -x "$X/squashfs-root/taki-one-note-desktop"
+          # Bản giải nén không có chrome-sandbox setuid; người dùng Ubuntu 24.04+ cũng phải chạy AppImage với --no-sandbox
+          (cd src/desktop && xvfb-run -a -s "-screen 0 1600x1000x24" node ../../packaging/smoke-test.cjs "$X/squashfs-root/taki-one-note-desktop" "$VER" --no-sandbox)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          retention-days: 3
+          path: |
+            out/*.deb
+            out/*.AppImage
+
+  macos-intel:
+    if: contains(inputs.targets, 'macos-intel')
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lấy mã nguồn
+        uses: actions/checkout@v4
+        with:
+          repository: nguyentatkiem/taki-one-note
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Dựng giao diện web và cài Electron
+        env: { RELEASE_TAG: "${{ inputs.release_tag }}" }
+        run: bash packaging/build-web.sh
+      - name: Đóng gói .app, ký ad-hoc, tạo .dmg
+        run: bash packaging/macos/build-dmg.sh x64 "out/TAKI-ONE-NOTE-${VER}-macOS-x64.dmg"
+      - name: Cài thử từ .dmg, chạy thử, gỡ
+        run: bash packaging/macos/test-dmg.sh "out/TAKI-ONE-NOTE-${VER}-macOS-x64.dmg" x86_64 "$VER"
+      - uses: actions/upload-artifact@v4
+        with: { name: macos-intel, retention-days: 3, path: out/*.dmg }
+
+  macos-arm64:
+    if: contains(inputs.targets, 'macos-arm64')
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lấy mã nguồn
+        uses: actions/checkout@v4
+        with:
+          repository: nguyentatkiem/taki-one-note
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Dựng giao diện web và cài Electron
+        env: { RELEASE_TAG: "${{ inputs.release_tag }}" }
+        run: bash packaging/build-web.sh
+      - name: Đóng gói .app, ký ad-hoc, tạo .dmg
+        run: bash packaging/macos/build-dmg.sh arm64 "out/TAKI-ONE-NOTE-${VER}-macOS-arm64.dmg"
+      - name: Cài thử từ .dmg, chạy thử, gỡ
+        run: bash packaging/macos/test-dmg.sh "out/TAKI-ONE-NOTE-${VER}-macOS-arm64.dmg" arm64 "$VER"
+      - uses: actions/upload-artifact@v4
+        with: { name: macos-arm64, retention-days: 3, path: out/*.dmg }
+
+  publish:
+    needs: [windows, linux, macos-intel, macos-arm64]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && inputs.publish }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: Đính vào bản phát hành, cập nhật SHA256SUMS.txt
+        run: |
+          cd out && ls -la
+          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "TAKI ONE NOTE ${TAG#v}" --notes "Bản cài TAKI ONE NOTE ${TAG#v}."
+          fi
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p SHA256SUMS.txt -O ../old-sums.txt 2>/dev/null || : > ../old-sums.txt
+          sha256sum * > ../new-sums.txt
+          # Giữ dòng cũ của tệp không dựng lại lần này, thay dòng của tệp vừa dựng
+          awk 'NR==FNR { fresh[$2]=1; print; next } !($2 in fresh)' ../new-sums.txt ../old-sums.txt | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber ./*
