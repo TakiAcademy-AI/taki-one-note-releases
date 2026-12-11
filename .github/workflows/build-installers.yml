@@ -226,11 +226,30 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { path: out, merge-multiple: true }
+      # Ghi chú phát hành viết cho người dùng nằm ở mã nguồn: docs/phat-hanh/<phiên bản>.md (chỉ lấy thư mục này)
+      - name: Lấy ghi chú phát hành
+        uses: actions/checkout@v4
+        with:
+          repository: nguyentatkiem/taki-one-note
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: src
+          persist-credentials: false
+          sparse-checkout: docs/phat-hanh
       - name: Đính vào bản phát hành, cập nhật SHA256SUMS.txt
         run: |
+          NOTES="$PWD/src/docs/phat-hanh/${TAG#v}.md"
+          if [ -s "$NOTES" ]; then echo "Ghi chú phát hành: docs/phat-hanh/${TAG#v}.md"
+          else echo "::warning::Mã nguồn chưa có docs/phat-hanh/${TAG#v}.md, trang phát hành dùng ghi chú mặc định"; NOTES=""; fi
           cd out && ls -la
           if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "TAKI ONE NOTE ${TAG#v}" --notes "Bản cài TAKI ONE NOTE ${TAG#v}."
+            if [ -n "$NOTES" ]; then
+              gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "TAKI ONE NOTE ${TAG#v}" --notes-file "$NOTES"
+            else
+              gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "TAKI ONE NOTE ${TAG#v}" --notes "Bản cài TAKI ONE NOTE ${TAG#v}."
+            fi
+          elif [ -n "$NOTES" ]; then
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file "$NOTES"
           fi
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p SHA256SUMS.txt -O ../old-sums.txt 2>/dev/null || : > ../old-sums.txt
           sha256sum * > ../new-sums.txt

@@ -92,7 +92,7 @@ Bản cài này đủ để dùng một mình: ghi chú, chụp màn hình, OCR,
 Mỗi bản phát hành kèm tệp `SHA256SUMS.txt`. Trên Windows, mở PowerShell ở thư mục chứa tệp vừa tải rồi chạy:
 
 ```powershell
-Get-FileHash .\TAKI-ONE-NOTE-Setup-0.1.1-x64.exe -Algorithm SHA256
+Get-FileHash .\TAKI-ONE-NOTE-Setup-0.1.2-x64.exe -Algorithm SHA256
 ```
 
 Trên macOS, Linux: `shasum -a 256 <tên tệp>`. Kết quả phải trùng với dòng tương ứng trong `SHA256SUMS.txt`.
