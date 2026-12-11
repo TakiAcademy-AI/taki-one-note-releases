@@ -14,6 +14,8 @@ if [ -n "${GITHUB_ENV:-}" ]; then echo "VER=$VER" >> "$GITHUB_ENV"; fi
 if [ -n "${RELEASE_TAG:-}" ] && [ "$RELEASE_TAG" != "v$VER" ]; then
   echo "::warning::release_tag $RELEASE_TAG khác phiên bản ứng dụng v$VER"
 fi
+# Ghi chú phát hành cho người dùng: bước đính vào bản phát hành lấy tệp này làm nội dung trang phát hành
+[ -s "docs/phat-hanh/$VER.md" ] || echo "::warning::Chưa có ghi chú phát hành docs/phat-hanh/$VER.md trong mã nguồn"
 
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) node "$HERE/fix-ocr-script-path.mjs" scripts/copy-ocr-assets.mjs ;;
